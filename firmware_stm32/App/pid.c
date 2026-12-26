@@ -1,4 +1,5 @@
 #include "pid.h"
+#include <math.h>
 
 void PID_Init(PID_Controller *pid, float kp, float ki, float kd, float max_integral, float max_output) {
     pid->kp = kp;
@@ -6,7 +7,7 @@ void PID_Init(PID_Controller *pid, float kp, float ki, float kd, float max_integ
     pid->kd = kd;
     pid->max_integral = max_integral;
     pid->max_output = max_output;
-    
+
     PID_Reset(pid);
 }
 
@@ -16,23 +17,35 @@ void PID_Reset(PID_Controller *pid) {
     pid->err = 0.0f;
     pid->err_last = 0.0f;
     pid->err_prev = 0.0f;
+    pid->actual_last = 0.0f;
+    pid->actual_prev = 0.0f;
     pid->integral = 0.0f;
     pid->output = 0.0f;
 }
 
-// 增量式 PID，适用于电机速度环控制
+/* 增量式 PID (微分先行: 微分作用在测量值上, 避免目标阶跃引起微分冲击) */
 float PID_Incremental_Calc(PID_Controller *pid, float target, float actual) {
+    if (!isfinite(target) || !isfinite(actual)) {
+        PID_Reset(pid);
+        return 0.0f;
+    }
+
     pid->target_val = target;
     pid->actual_val = actual;
     pid->err = target - actual;
 
-    float delta_u = pid->kp * (pid->err - pid->err_last)
-                  + pid->ki * pid->err
-                  + pid->kd * (pid->err - 2.0f * pid->err_last + pid->err_prev);
+    float p_term = pid->kp * (pid->err - pid->err_last);
+    float i_term = pid->ki * pid->err;
+    float d_term = -pid->kd * (actual - 2.0f * pid->actual_last + pid->actual_prev);
 
-    pid->output += delta_u;
+    /* 条件积分抗饱和: 输出已顶满时不再往饱和方向累加积分项 */
+    if ((pid->output >= pid->max_output && i_term > 0.0f) ||
+        (pid->output <= -pid->max_output && i_term < 0.0f)) {
+        i_term = 0.0f;
+    }
 
-    // 限幅
+    pid->output += p_term + i_term + d_term;
+
     if (pid->output > pid->max_output) {
         pid->output = pid->max_output;
     } else if (pid->output < -pid->max_output) {
@@ -41,18 +54,24 @@ float PID_Incremental_Calc(PID_Controller *pid, float target, float actual) {
 
     pid->err_prev = pid->err_last;
     pid->err_last = pid->err;
+    pid->actual_prev = pid->actual_last;
+    pid->actual_last = actual;
 
     return pid->output;
 }
 
-// 位置式 PID，适用于小车航向与位置追踪
+/* 位置式 PID */
 float PID_Positional_Calc(PID_Controller *pid, float target, float actual) {
+    if (!isfinite(target) || !isfinite(actual)) {
+        PID_Reset(pid);
+        return 0.0f;
+    }
+
     pid->target_val = target;
     pid->actual_val = actual;
     pid->err = target - actual;
 
     pid->integral += pid->err;
-    // 抗积分饱和
     if (pid->integral > pid->max_integral) {
         pid->integral = pid->max_integral;
     } else if (pid->integral < -pid->max_integral) {
@@ -61,7 +80,7 @@ float PID_Positional_Calc(PID_Controller *pid, float target, float actual) {
 
     pid->output = pid->kp * pid->err
                 + pid->ki * pid->integral
-                + pid->kd * (pid->err - pid->err_last);
+                - pid->kd * (actual - pid->actual_last);
 
     if (pid->output > pid->max_output) {
         pid->output = pid->max_output;
@@ -70,5 +89,6 @@ float PID_Positional_Calc(PID_Controller *pid, float target, float actual) {
     }
 
     pid->err_last = pid->err;
+    pid->actual_last = actual;
     return pid->output;
 }

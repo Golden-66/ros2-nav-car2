@@ -2,14 +2,15 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>car_bringup</name>
-  <version>1.0.0</version>
-  <description>Base serial driver, hardware bringup and TF for ROS2 mobile robot</description>
-  <maintainer email="2806814003@smail.sut.edu.cn">wangquanhua</maintainer>
+  <version>1.1.0</version>
+  <description>Base serial driver with link diagnostics, hardware bringup and TF for ROS2 mobile robot</description>
+  <maintainer email="84264379+Golden-66@users.noreply.github.com">Golden-66</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>diagnostic_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>std_msgs</depend>

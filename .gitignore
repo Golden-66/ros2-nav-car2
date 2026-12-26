@@ -1,0 +1,22 @@
+# STM32 firmware dependencies & build artifacts
+firmware_stm32/deps/
+firmware_stm32/*.elf
+firmware_stm32/*.bin
+firmware_stm32/*.map
+firmware_stm32/*.o
+
+# Host unit tests
+tests/test_protocol
+tests/test_app
+
+# ROS 2 colcon artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# Python & bench outputs
+__pycache__/
+*.pyc
+*.csv
+*.png
+!docs/images/*.png

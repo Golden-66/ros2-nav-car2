@@ -1,10 +1,15 @@
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <fcntl.h>
+#include <string>
 #include <termios.h>
 #include <unistd.h>
 #include <cerrno>
 #include <cstring>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include <diagnostic_msgs/msg/key_value.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -19,12 +24,22 @@ public:
     port_ = declare_parameter<std::string>("port", "/dev/car_stm32");
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("odom", 50);
     debug_pub_ = create_publisher<std_msgs::msg::Float32MultiArray>("wheel_debug", 50);
+    diag_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("/diagnostics", 10);
     tf_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
     sub_ = create_subscription<geometry_msgs::msg::Twist>(
       "cmd_vel", 10, [this](const geometry_msgs::msg::Twist & m) {send(m);});
     timer_ = create_wall_timer(std::chrono::milliseconds(10), [this]() {poll();});
+    diag_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {publish_diagnostics();});
   }
-  ~BaseDriver() override {close_port();}
+
+  ~BaseDriver() override {
+    /* 退出前主动发零速停车帧, 避免底盘依赖 500ms 超时滑行 */
+    if (fd_ >= 0) {
+      geometry_msgs::msg::Twist stop;
+      send(stop);
+    }
+    close_port();
+  }
 
 private:
   void open_port() {
@@ -49,7 +64,11 @@ private:
   }
 
   void close_port() {
-    if (fd_ >= 0) {::close(fd_); fd_ = -1;}
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
+      reconnect_cnt_++;
+    }
   }
 
   void send(const geometry_msgs::msg::Twist & m) {
@@ -60,7 +79,9 @@ private:
     size_t done = 0;
     for (int retry = 0; done < n && retry < 5; ++retry) {      // 处理部分写
       ssize_t w = ::write(fd_, frame + done, n - done);
-      if (w > 0) {done += static_cast<size_t>(w);} else if (errno != EAGAIN && errno != EINTR) {
+      if (w > 0) {
+        done += static_cast<size_t>(w);
+      } else if (errno != EAGAIN && errno != EINTR) {
         close_port();
         return;
       }
@@ -71,31 +92,47 @@ private:
   void poll() {
     if (fd_ < 0) {open_port(); return;}
     uint8_t buf[256];
-    ssize_t n = ::read(fd_, buf, sizeof(buf));
-    if (n < 0 && errno != EAGAIN && errno != EINTR) {close_port(); return;}
-    for (ssize_t i = 0; i < n; ++i) {
-      Proto_Frame_t f;
-      if (Proto_Parse(&parser_, buf[i], &f)) {handle(f);}
+    /* 循环读空当前缓冲区, 防止高频遥测下积压 */
+    for (int iter = 0; iter < 4; ++iter) {
+      ssize_t n = ::read(fd_, buf, sizeof(buf));
+      if (n > 0) {
+        for (ssize_t i = 0; i < n; ++i) {
+          Proto_Frame_t f;
+          if (Proto_Parse(&parser_, buf[i], &f)) {handle(f);}
+        }
+        if (static_cast<size_t>(n) < sizeof(buf)) {break;}
+      } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+        close_port();
+        return;
+      } else {
+        break;
+      }
     }
-    // 拔线时 read 可能一直返回 0, 因此用"1 秒无有效帧"判断断线
+    // USB-TTL 拔线时 read 可能持续返回 0 (EOF), 统一以 1 秒无有效帧触发断线重连
     if ((now() - last_rx_).seconds() > 1.0) {
-      RCLCPP_WARN(get_logger(), "1 秒未收到数据, 重新打开串口");
+      RCLCPP_WARN(get_logger(), "1 秒未收到有效帧, 关闭并重连串口");
       close_port();
     }
   }
 
   void handle(const Proto_Frame_t & f) {
     last_rx_ = now();
-    if (have_seq_) {lost_ += static_cast<uint8_t>(f.seq - last_seq_ - 1);}
+    if (have_seq_) {
+      uint8_t gap = static_cast<uint8_t>(f.seq - last_seq_ - 1);
+      if (gap < 128) {lost_ += gap;}
+    }
     last_seq_ = f.seq;
     have_seq_ = true;
+
     if (f.type == PROTO_TYPE_ODOM && f.len == sizeof(Proto_Odom_t)) {
       Proto_Odom_t o;
       std::memcpy(&o, f.payload, sizeof(o));
+      mcu_status_ = o.status;
+      mcu_rx_lost_ = o.rx_lost;
       const float v[5] = {o.vx, o.wz, o.x, o.y, o.yaw};
       publish(v);
-      if (o.status & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET)) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "下位机状态 0x%02x", o.status);
+      if (o.status & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET | PROTO_ST_STALL)) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "下位机状态异常 0x%02x", o.status);
       }
       if (lost_ || o.rx_lost) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -106,6 +143,9 @@ private:
       m.data.resize(6);
       std::memcpy(m.data.data(), f.payload, sizeof(Proto_Debug_t));
       debug_pub_->publish(m);
+    } else if (f.type == PROTO_TYPE_METRICS && f.len == sizeof(Proto_Metrics_t)) {
+      std::memcpy(&metrics_, f.payload, sizeof(metrics_));
+      have_metrics_ = true;
     }
   }
 
@@ -138,18 +178,84 @@ private:
     tf_->sendTransform(t);
   }
 
+  static diagnostic_msgs::msg::KeyValue kv(const std::string & k, const std::string & v) {
+    diagnostic_msgs::msg::KeyValue item;
+    item.key = k;
+    item.value = v;
+    return item;
+  }
+
+  void publish_diagnostics() {
+    diagnostic_msgs::msg::DiagnosticArray arr;
+    arr.header.stamp = now();
+
+    diagnostic_msgs::msg::DiagnosticStatus st;
+    st.name = "car_base_serial_link";
+    st.hardware_id = port_;
+
+    if (fd_ < 0) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      st.message = "Serial port disconnected";
+    } else if (mcu_status_ & PROTO_ST_STALL) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      st.message = "Motor stall latched (STBY off)";
+    } else if (mcu_status_ & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET | PROTO_ST_UART_ERR)) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
+      st.message = "MCU warning flags active";
+    } else if (parser_.crc_errors > 0 || lost_ > 0 || mcu_rx_lost_ > 0) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
+      st.message = "Serial packet loss or CRC errors observed";
+    } else {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
+      st.message = "OK";
+    }
+
+    char hex_buf[16];
+    std::snprintf(hex_buf, sizeof(hex_buf), "0x%02x", mcu_status_);
+    st.values.push_back(kv("connected", fd_ >= 0 ? "true" : "false"));
+    st.values.push_back(kv("reconnect_count", std::to_string(reconnect_cnt_)));
+    st.values.push_back(kv("rx_lost_up", std::to_string(lost_)));
+    st.values.push_back(kv("rx_lost_down", std::to_string(mcu_rx_lost_)));
+    st.values.push_back(kv("crc_errors", std::to_string(parser_.crc_errors)));
+    st.values.push_back(kv("mcu_status", hex_buf));
+    st.values.push_back(kv("stall_latched", (mcu_status_ & PROTO_ST_STALL) ? "true" : "false"));
+    st.values.push_back(kv("iwdg_reset", (mcu_status_ & PROTO_ST_IWDG_RESET) ? "true" : "false"));
+    st.values.push_back(kv("hse_failed", (mcu_status_ & PROTO_ST_HSE_FAILED) ? "true" : "false"));
+    st.values.push_back(kv("rtos_mode", (mcu_status_ & PROTO_ST_RTOS) ? "true" : "false"));
+
+    if (have_metrics_) {
+      st.values.push_back(kv("dwt_samples", std::to_string(metrics_.samples)));
+      st.values.push_back(kv("dwt_period_max_err_us", std::to_string(metrics_.period_max_err_us)));
+      st.values.push_back(kv("dwt_wcet_us", std::to_string(metrics_.wcet_us)));
+      st.values.push_back(kv("uart_hw_errors", std::to_string(metrics_.uart_errors)));
+      st.values.push_back(kv("stack_min_ctrl_words", std::to_string(metrics_.stack_min_ctrl)));
+      st.values.push_back(kv("stack_min_comm_words", std::to_string(metrics_.stack_min_comm)));
+      st.values.push_back(kv("stack_min_mon_words", std::to_string(metrics_.stack_min_mon)));
+    }
+
+    arr.status.push_back(st);
+    diag_pub_->publish(arr);
+  }
+
   int fd_ = -1;
   uint8_t tx_seq_ = 0, last_seq_ = 0;
   bool have_seq_ = false;
+  bool have_metrics_ = false;
   unsigned lost_ = 0;
+  unsigned reconnect_cnt_ = 0;
+  uint16_t mcu_status_ = 0;
+  uint16_t mcu_rx_lost_ = 0;
+  Proto_Metrics_t metrics_{};
   rclcpp::Time last_rx_;
-  rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr debug_pub_;
   std::string port_;
   Proto_Parser_t parser_{};
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr debug_pub_;
+  rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_;
   rclcpp::TimerBase::SharedPtr timer_;
+  rclcpp::TimerBase::SharedPtr diag_timer_;
 };
 
 int main(int argc, char ** argv) {

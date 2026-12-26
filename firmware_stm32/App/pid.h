@@ -1,5 +1,5 @@
-#ifndef __PID_H
-#define __PID_H
+#ifndef PID_H
+#define PID_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -9,14 +9,17 @@ typedef struct {
     float kp;
     float ki;
     float kd;
-    
+
     float target_val;
     float actual_val;
-    
+
     float err;
     float err_last;
     float err_prev;
-    
+
+    float actual_last;
+    float actual_prev;
+
     float integral;
     float max_integral;
     float max_output;

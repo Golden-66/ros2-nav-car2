@@ -1,66 +1,91 @@
-# ROS 2 差速小车导航(STM32 + Nav2)
+# ROS 2 差速小车底盘控制与导航（STM32F407 + ROS 2）
 
-基于 [wqh001-edu/ros2-nav-car](https://github.com/wqh001-edu/ros2-nav-car) 的框架补全(AI 辅助开发)。
-**当前状态: 仿真验证完成, 尚未上实车。**
+基于 [wqh001-edu/ros2-nav-car](https://github.com/wqh001-edu/ros2-nav-car) 重构：以 **STM32F407 纯 CMSIS 嵌入式固件与硬件台架实测** 为主线，**固件在环仿真（SIL）与 ROS 2 链路诊断/导航** 为扩展。
 
-## 内容
-- STM32F407 寄存器级固件: PWM、编码器、PID、里程计、指令超时停车(已交叉编译, 未上板)
-- 上下位机共用的串口协议(支持半帧、校验错误重同步)及单元测试
-- ROS 2 Humble 底盘驱动、URDF、slam_toolbox 与 Nav2 配置
-- 软件在环仿真: 虚拟串口扮演下位机, 原样运行底盘驱动和 Nav2
+**当前状态**：固件分层、DMA 串口、CRC16/帧序号协议、TB6612 堵转保护、裸机/全静态 FreeRTOS 双入口、DWT 时序统计及宿主单测/SIL 已完成代码实现；**实物硬件台架待按清单核对上板并回填实测数据**。
 
-接线与实车步骤见 [复现说明.md](复现说明.md)。
+---
 
-## 仿真结果
-6m×4m 房间, 两点往返, 每轮 10 次; 静态和静止障碍场景复测一轮, 结果同样无碰撞。
+## 仓库结构（单一事实源）
 
-| 场景 | 到达 | 无碰撞到达 | 备注 |
-|---|---|---|---|
-| 静态地图 | 10/10 | 10/10 | |
-| 地图外的静止障碍 | 10/10 | 10/10 | 半径 0.2m |
-| 横穿的动态障碍(调参前) | 10/10 | 6/10 | 0.2m/s, 4 次碰撞 |
-| 横穿的动态障碍(调参后, 两轮) | 20/20 | 14/20 | 两轮分别 8/10、6/10 |
+```text
+common/               # 共享二进制协议 (CRC16-CCITT-FALSE, seq, 故障/复位位, DWT/栈水位遥测)
+firmware_stm32/
+  App/                # 零寄存器依赖的纯 C 控制核心 (app.c, pid.c, config.h), 单片机与 PC 共用
+  Src/ Inc/           # 纯 CMSIS 寄存器级 BSP (168MHz 时钟, DMA 串口, TB6612, 编码器, DWT, 裸机/FreeRTOS 双入口)
+tests/                # 宿主机 C11 单元测试 (ASan/UBSan + 2000 万字节协议 fuzz + 堵转/清故障/指标用例)
+sim/                  # 固件在环仿真 (virtual_mcu.py 编译真实 App/ 与 common/ 接入虚拟串口与 Nav2)
+scripts/              # 台架阶跃响应 (step_test.py) 与 DWT/栈水位/看门狗卡死验收工具 (bench_metrics.py)
+ros2_ws/              # ROS 2 Humble 底盘驱动 (断线重连 + /diagnostics + 非零协方差)、URDF、Nav2
+docs/                 # 硬件接线、编码器三态规范与烧录前检查清单
+```
 
-到点判定: Nav2 报告成功且真值误差 < 0.35m。原始数据在 `sim/results/`。
+*(已移除未完成的 `hmi_lvgl/` 目录。)*
 
-调参内容: 局部代价地图更新频率提高到 10Hz, 膨胀半径 0.45m, 增大 DWB 障碍评分权重和前瞻时间。
+---
 
-## 运行仿真(Ubuntu 22.04)
-    bash scripts/setup_env.sh && source /opt/ros/humble/setup.bash
-    cd ros2_ws && colcon build && source install/setup.bash && cd ..
-    bash sim/run.sh static 10     # 或 box / moving
+## 一、STM32 嵌入式主线设计
 
-## 局限
-- 自写的 2D 运动学仿真, 不是 Gazebo; 固件本身不在仿真回路中。
-- 样本量小; 调参后两轮为 8/10 和 6/10, 不能证明调参改善了动态避障。
-- 障碍物只按当前位置处理, 不预测运动, 动态避障仍会碰撞。
-- SLAM 建图效果未测试(导航使用脚本生成的地图)。
-- LVGL 车机界面未完成。
-- 上游仓库未附 LICENSE 文件。
+* **纯 CMSIS 寄存器级 BSP（无 HAL）**：
+  * 时钟：8 MHz HSE → 168 MHz PLL（待实板确认晶振丝印），HSE 起振超时自动退回 HSI+PLL 并置位 `PROTO_ST_HSE_FAILED`。
+  * 电机驱动：TB6612 `TIM1` 16.8 kHz PWM（`< 100 kHz` 上限），默认 `PWMB` 迁至 `PE11` 避开 `PA9`（待实板确认），正反转过零防毛刺，零速短路刹车，故障锁存拉低 `STBY (PC0)` 硬件断电。
+  * 串口通信：`USART1`（`PB6/PB7`, `115200 8N1`），RX 采用 `DMA2 Stream2` Circular + `HT/TC` + `IDLE` + `EIE` 错误统计，TX 采用 `DMA2 Stream7` 非阻塞发送。
+  * 编码器：`TIM2/TIM3` 4 倍频正交解码，84 MHz 适配滤波窗（`ICxF=8`），默认关闭内部上拉防 5V 推挽倒灌（三态规范见 [docs/hardware_wiring.md](docs/hardware_wiring.md)）。
+* **TB6612 软件堵转保护与安全锁存**（[firmware_stm32/App/config.h](firmware_stm32/App/config.h)）：
+  * 因 TB6612 无电流采样，采用 `|pwm| >= 600/1000` 且 10 ms 周期 `|delta_cnt| <= 1` 连续持续 `500 ms`（起步前 `200 ms` 屏蔽）判定堵转；
+  * 触发后立即置位 `PROTO_ST_STALL` 并拉低 `STBY (PC0)` 切断动力，故障锁存，仅在目标速度为 `0` 且收到带校验魔数的 `PROTO_SYS_CLEAR_FAULT` 后解除。
+* **裸机基线 vs. 全静态 FreeRTOS 双构建**：
+  * `make`：编译裸机基线固件（`firmware.bin`），内置 `DWT->CYCCNT` 周期最大偏差（Jitter）与最大执行时间（WCET）统计；
+  * `make RTOS=1`：编译全静态 FreeRTOS 固件（`firmware_rtos.bin`，`configSUPPORT_DYNAMIC_ALLOCATION = 0`），`TIM6` ISR 直接读取编码器并通过任务通知唤醒 `ControlTask`，`MonitorTask` 汇总所有关键任务心跳位图后才喂 IWDG，并周期上报各任务栈最低剩余量（HighWaterMark）。
 
-## 安全层对比实验(collision_monitor, 默认关闭)
-动态障碍改为随机停留 0~6s 后横穿(与上表的固定节奏不同, 不可直接比较)。
-两个随机种子, 每组共 20 次:
+### 编译与烧录前检查
 
-| 配置 | 无碰撞到达 |
-|---|---|
-| 不加安全层 | 16/20 |
-| 加 collision_monitor (approach) | 16/20 |
+```bash
+cd firmware_stm32
+make deps          # 拉取 CMSIS 5.9.0 / cmsis_device_f4 / FreeRTOS-Kernel V11.1.0
+make               # 构建裸机基线 firmware.bin
+make RTOS=1        # 构建全静态 FreeRTOS firmware_rtos.bin
+```
 
-结论: 未观察到改善, 因此默认不开启。复现: `SAFETY=true SEED=11 TAG=on_11 bash sim/run.sh moving 10`
+**上板烧录前必须执行 [docs/hardware_wiring.md](docs/hardware_wiring.md) 中的两项检查**：
+1. 核对板载晶振频率（8 MHz vs 25 MHz）；
+2. 先断开电机电源核实串口遥测与无 `HSE_FAILED`，示波器核实 16.8 kHz PWM，最后架空车轮再上电机电源；**打断点前必须断开电机电源**。
 
-## 预测让行(yield_node, 默认关闭)
-基线碰撞时小车都在行驶, 障碍物位于侧面。`yield_node.py` 从激光中去掉静态地图点, 估计移动目标速度,
-预计与规划路径冲突时停车等待。开发用种子 11, 评测用种子 31/32/33/41/42, 评测期间参数不变。
+### 台架验收命令（裸机基线 → FreeRTOS 对比 → 看门狗逐任务卡死 → PID 阶跃）
 
-| 动态障碍(随机出现时机), 各 50 次 | 无碰撞到达 | 碰撞 | 平均耗时 |
-|---|---|---|---|
-| 不加让行 | 37/50 | 13 | 16.1s |
-| 加让行 | 47/50 | 3 | 17.4s |
+```bash
+# 1. 采集裸机或 FreeRTOS 的 DWT 时序、串口负载与栈最低剩余量
+python3 scripts/bench_metrics.py --port /dev/ttyUSB0 --mode monitor --seconds 60 --cmd-hz 20
 
-Fisher 精确检验 p≈0.012(把各次试验近似看作独立)。开启让行后静态、静止障碍场景各 10 次无碰撞。
+# 2. 逐个人为卡死每个任务 (1=Control, 2=Comm, 3=Monitor), 确认均触发 IWDG 复位并上报 IWDG_RESET
+python3 scripts/bench_metrics.py --port /dev/ttyUSB0 --mode hang-test --task 1
 
-限制: 仅仿真; 只有一个匀速直线运动的障碍, 与算法假设一致; 只跟踪最近的一个目标。
+# 3. 架空车轮记录 PID 阶跃响应曲线 (CSV + PNG)
+python3 scripts/step_test.py --port /dev/ttyUSB0 --speed 0.3 --kp 400 --ki 30 --out bench_run1
+```
 
-开启: `ros2 launch car_bringup bringup.launch.py yield:=true`(需同时运行导航, 依赖地图与定位; 收不到时小车不动)。
-复现: `YIELD=true SEED=31 TAG=yield_31 bash sim/run.sh moving 10`
+---
+
+## 二、宿主单元测试与固件在环仿真（SIL）
+
+```bash
+# 1. 宿主机 C11 + ASan/UBSan 单元测试 (CRC16/2000万字节fuzz/堵转锁存与清故障/指标帧/微分先行PID)
+make -C tests test
+
+# 2. 单独启动虚拟单片机 (将真实 common/ 与 firmware_stm32/App/ 编译为动态库接入 /tmp/car)
+python3 sim/virtual_mcu.py
+```
+
+### ROS 2 上位机驱动与 Nav2 仿真（Ubuntu 22.04 / ROS 2 Humble）
+
+`base_driver` 支持协议 v2、部分写重试、1 秒无有效帧自动重连、退出主动发零速停车帧、非零里程计协方差以及 `/diagnostics`（`diagnostic_msgs/DiagnosticArray`，上报断连状态、上下行丢帧、CRC 错误、MCU 故障/复位字、DWT 时序与 RTOS 任务栈水位）。
+
+```bash
+bash scripts/setup_env.sh && source /opt/ros/humble/setup.bash
+cd ros2_ws && colcon build && source install/setup.bash && cd ..
+bash sim/run.sh static 10     # 或 box / moving
+```
+
+### 历史 2D 动态避障对照实验（归档）
+
+此前在 6m×4m 房间进行的 2D 仿真与 `yield_node` 预测让行对照实验原始数据保留在 `sim/results/`（不加让行 37/50 无碰撞，开启 `yield_node` 47/50 无碰撞，Fisher 精确检验 p≈0.012；`collision_monitor` 对照组 16/20 vs 16/20 未见改善，默认关闭）。
