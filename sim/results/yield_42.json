@@ -1,0 +1,96 @@
+{
+ "scenario": "moving",
+ "events": [],
+ "trials": [
+  {
+   "trial": 1,
+   "success": true,
+   "error_m": 0.201,
+   "time_s": 14.3,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.611
+  },
+  {
+   "trial": 2,
+   "success": true,
+   "error_m": 0.235,
+   "time_s": 22.2,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.347
+  },
+  {
+   "trial": 3,
+   "success": true,
+   "error_m": 0.182,
+   "time_s": 16.3,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 4,
+   "success": true,
+   "error_m": 0.213,
+   "time_s": 15.4,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 5,
+   "success": true,
+   "error_m": 0.185,
+   "time_s": 21.3,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 6,
+   "success": true,
+   "error_m": 0.196,
+   "time_s": 16.0,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 7,
+   "success": true,
+   "error_m": 0.2,
+   "time_s": 20.4,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 8,
+   "success": true,
+   "error_m": 0.188,
+   "time_s": 21.2,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 9,
+   "success": true,
+   "error_m": 0.182,
+   "time_s": 16.0,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  },
+  {
+   "trial": 10,
+   "success": true,
+   "error_m": 0.203,
+   "time_s": 16.1,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.299
+  }
+ ]
+}

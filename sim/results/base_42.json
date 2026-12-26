@@ -1,0 +1,118 @@
+{
+ "scenario": "moving",
+ "events": [
+  {
+   "v": 0.289,
+   "bearing_deg": -85,
+   "x": -0.04,
+   "y": 0.34,
+   "obstacle_y": 0.04
+  },
+  {
+   "v": 0.298,
+   "bearing_deg": 79,
+   "x": 0.13,
+   "y": -0.17,
+   "obstacle_y": -0.44
+  },
+  {
+   "v": 0.3,
+   "bearing_deg": -75,
+   "x": -0.14,
+   "y": 0.35,
+   "obstacle_y": 0.08
+  }
+ ],
+ "trials": [
+  {
+   "trial": 1,
+   "success": true,
+   "error_m": 0.18,
+   "time_s": 14.4,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.509
+  },
+  {
+   "trial": 2,
+   "success": true,
+   "error_m": 0.156,
+   "time_s": 16.4,
+   "collisions_total": 0,
+   "collisions_moving": 0,
+   "min_clearance_m": 0.133
+  },
+  {
+   "trial": 3,
+   "success": true,
+   "error_m": 0.187,
+   "time_s": 16.4,
+   "collisions_total": 1,
+   "collisions_moving": 1,
+   "min_clearance_m": -0.083
+  },
+  {
+   "trial": 4,
+   "success": true,
+   "error_m": 0.26,
+   "time_s": 17.7,
+   "collisions_total": 1,
+   "collisions_moving": 1,
+   "min_clearance_m": -0.083
+  },
+  {
+   "trial": 5,
+   "success": true,
+   "error_m": 0.211,
+   "time_s": 16.2,
+   "collisions_total": 1,
+   "collisions_moving": 1,
+   "min_clearance_m": -0.083
+  },
+  {
+   "trial": 6,
+   "success": true,
+   "error_m": 0.209,
+   "time_s": 15.4,
+   "collisions_total": 2,
+   "collisions_moving": 2,
+   "min_clearance_m": -0.108
+  },
+  {
+   "trial": 7,
+   "success": true,
+   "error_m": 0.21,
+   "time_s": 16.5,
+   "collisions_total": 2,
+   "collisions_moving": 2,
+   "min_clearance_m": -0.108
+  },
+  {
+   "trial": 8,
+   "success": true,
+   "error_m": 0.237,
+   "time_s": 15.8,
+   "collisions_total": 2,
+   "collisions_moving": 2,
+   "min_clearance_m": -0.108
+  },
+  {
+   "trial": 9,
+   "success": true,
+   "error_m": 0.191,
+   "time_s": 16.9,
+   "collisions_total": 3,
+   "collisions_moving": 3,
+   "min_clearance_m": -0.135
+  },
+  {
+   "trial": 10,
+   "success": true,
+   "error_m": 0.235,
+   "time_s": 15.2,
+   "collisions_total": 3,
+   "collisions_moving": 3,
+   "min_clearance_m": -0.135
+  }
+ ]
+}

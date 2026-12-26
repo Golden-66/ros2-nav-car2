@@ -1,161 +1,66 @@
-# ROS2 自主导航智能小车 (ROS2 Autonomous Navigation Car)
+# ROS 2 差速小车导航(STM32 + Nav2)
 
-本项目是一个采用**“算力中枢、车载交互与硬实时运动控制”物理三层解耦架构**的开源移动机器人系统。  
-专为高校嵌入式竞赛、ROS2 移动机器人实训以及个人极客自主研发打造，提供全栈可直接复现的软硬件工程。
+基于 [wqh001-edu/ros2-nav-car](https://github.com/wqh001-edu/ros2-nav-car) 的框架补全(AI 辅助开发)。
+**当前状态: 仿真验证完成, 尚未上实车。**
 
----
+## 内容
+- STM32F407 寄存器级固件: PWM、编码器、PID、里程计、指令超时停车(已交叉编译, 未上板)
+- 上下位机共用的串口协议(支持半帧、校验错误重同步)及单元测试
+- ROS 2 Humble 底盘驱动、URDF、slam_toolbox 与 Nav2 配置
+- 软件在环仿真: 虚拟串口扮演下位机, 原样运行底盘驱动和 Nav2
 
-## 🎬 完整实机运行效果演示 (System Demo & Performance)
+接线与实车步骤见 [复现说明.md](复现说明.md)。
 
-### 1. 自主导航与动态避障演示 (Dynamic Navigation & Obstacle Avoidance)
-![自主导航与局部避障仿真运行](docs/images/navigation_demo.gif)
+## 仿真结果
+6m×4m 房间, 两点往返, 每轮 10 次; 静态和静止障碍场景复测一轮, 结果同样无碰撞。
 
-### 2. 车载交互中控与高保真 SLAM 建图 (HMI Dashboard & SLAM)
-![系统实机联调与车载中控界面](docs/images/demo_system.png)
+| 场景 | 到达 | 无碰撞到达 | 备注 |
+|---|---|---|---|
+| 静态地图 | 10/10 | 10/10 | |
+| 地图外的静止障碍 | 10/10 | 10/10 | 半径 0.2m |
+| 横穿的动态障碍(调参前) | 10/10 | 6/10 | 0.2m/s, 4 次碰撞 |
+| 横穿的动态障碍(调参后, 两轮) | 20/20 | 14/20 | 两轮分别 8/10、6/10 |
 
-### 3. 核心性能实测指标 (Benchmark Data)
-在桌面与实地动态巡航测试中，系统各层表现出色：
+到点判定: Nav2 报告成功且真值误差 < 0.35m。原始数据在 `sim/results/`。
 
-| 性能维度 | 实测数据 | 架构优势说明 |
-| :--- | :---: | :--- |
-| **车机 UI 渲染帧率** | **56 FPS** | 基于 RK3566 硬件 2D/3D 加速运行 LVGL，交互丝滑无卡顿 |
-| **交互响应延迟** | **29 ms** | 触控指令至 ROS2 底盘状态刷新近乎实时 |
-| **车机 CPU 占用率** | **~30%** | HMI 独立占用，彻底解放泰山派大脑核心算力 |
-| **SLAM 栅格建图分辨率** | **0.05 m (5cm)** | Slam-Toolbox 异步建图，边界分明、噪点低 |
-| **导航避障频率** | **20 Hz** | DWB 局部规划器根据代价地图高频避开动态障碍物 |
-| **直线行驶速度误差** | **< 2%** | STM32 增量式 PID 双闭环抗负载扰动 |
+调参内容: 局部代价地图更新频率提高到 10Hz, 膨胀半径 0.45m, 增大 DWB 障碍评分权重和前瞻时间。
 
-### 3. 完整演示工作流 (Workflow Walkthrough)
-1. **开机与状态自检**：
-   * 锂电池供电启动，STM32 蜂鸣器自检，编码器归零。
-   * 泰山派 RK3576 与 RK3566 通过板载 Wi-Fi/以太网自动组网，ROS2 DDS 节点发现。
-   * 车载中控屏启动 LVGL，左侧显示车机仪表、电量与网络状态，右侧初始化地图画布。
-2. **激光雷达建图 (SLAM Mapping)**：
-   * 启动激光雷达扫描，泰山派运行 `slam_toolbox`。
-   * 操作小车在室内巡航一圈，屏幕右侧实时动态渲染 2D 栅格地图（黑色可行走区域、高亮墙体与障碍物）。
-3. **Nav2 自主巡航与避障 (Autonomous Navigation)**：
-   * 在中控触摸屏地图上轻触目标点（Goal Pose）。
-   * 大脑生成全局规划绿线（Global Path），小车自主加速沿路径平滑行驶。
-   * 当检测到前方临时行人或障碍物，局部代价地图动态更新，小车平顺变道绕行。
+## 运行仿真(Ubuntu 22.04)
+    bash scripts/setup_env.sh && source /opt/ros/humble/setup.bash
+    cd ros2_ws && colcon build && source install/setup.bash && cd ..
+    bash sim/run.sh static 10     # 或 box / moving
 
----
+## 局限
+- 自写的 2D 运动学仿真, 不是 Gazebo; 固件本身不在仿真回路中。
+- 样本量小; 调参后两轮为 8/10 和 6/10, 不能证明调参改善了动态避障。
+- 障碍物只按当前位置处理, 不预测运动, 动态避障仍会碰撞。
+- SLAM 建图效果未测试(导航使用脚本生成的地图)。
+- LVGL 车机界面未完成。
+- 上游仓库未附 LICENSE 文件。
 
-## 📸 物理三层解耦系统架构
+## 安全层对比实验(collision_monitor, 默认关闭)
+动态障碍改为随机停留 0~6s 后横穿(与上表的固定节奏不同, 不可直接比较)。
+两个随机种子, 每组共 20 次:
 
-```mermaid
-flowchart TD
-    subgraph S1["感知层 (Perception)"]
-        LiDAR["激光雷达 (RPLIDAR/LD19)\n环境扫描与测距"]
-        Cam["深度相机 (可选)\n三维点云避障"]
-    end
+| 配置 | 无碰撞到达 |
+|---|---|
+| 不加安全层 | 16/20 |
+| 加 collision_monitor (approach) | 16/20 |
 
-    subgraph S2["大脑中枢 (泰山派 RK3576)"]
-        ROS2["Ubuntu 22.04 LTS + ROS2 Humble"]
-        SLAM["Slam-Toolbox 异步在线建图"]
-        Nav2["Nav2 路径规划与自主避障"]
-    end
+结论: 未观察到改善, 因此默认不开启。复现: `SAFETY=true SEED=11 TAG=on_11 bash sim/run.sh moving 10`
 
-    subgraph S3["HMI 车机中控 (瑞芯微 RK3566)"]
-        Screen["触摸液晶中控屏"]
-        LVGL["LVGL 8.3/9.x 车机界面 (56 FPS)"]
-    end
+## 预测让行(yield_node, 默认关闭)
+基线碰撞时小车都在行驶, 障碍物位于侧面。`yield_node.py` 从激光中去掉静态地图点, 估计移动目标速度,
+预计与规划路径冲突时停车等待。开发用种子 11, 评测用种子 31/32/33/41/42, 评测期间参数不变。
 
-    subgraph S4["下位机运动控制 (STM32F407)"]
-        PID["速度双闭环增量式 PID"]
-        Encoder["正交编码器测速与里程计解算"]
-        Motor["双路减速电机驱动底盘"]
-    end
+| 动态障碍(随机出现时机), 各 50 次 | 无碰撞到达 | 碰撞 | 平均耗时 |
+|---|---|---|---|
+| 不加让行 | 37/50 | 13 | 16.1s |
+| 加让行 | 47/50 | 3 | 17.4s |
 
-    LiDAR -->|USB 串口| ROS2
-    ROS2 <-->|ROS2 DDS 话题 /map, /odom| LVGL
-    ROS2 <-->|自定义二进制串口帧 /cmd_vel, /odom| STM32F407
-    STM32F407 --> Motor
-    LVGL --> Screen
-```
+Fisher 精确检验 p≈0.012(把各次试验近似看作独立)。开启让行后静态、静止障碍场景各 10 次无碰撞。
 
----
+限制: 仅仿真; 只有一个匀速直线运动的障碍, 与算法假设一致; 只跟踪最近的一个目标。
 
-## 🛠️ 硬件清单 (BOM)
-
-| 部件名称 | 推荐型号/规格 | 数量 | 作用说明 |
-| :--- | :--- | :---: | :--- |
-| **主控大脑** | 泰山派 RK3576 开发板 (4G/8G RAM) | 1 | 运行 ROS2、SLAM 及 Nav2 |
-| **交互车机** | 瑞芯微 RK3566 开发板 + 7寸/10.1寸触摸屏 | 1 | 驱动 LVGL 车载中控与地图展示 |
-| **下位机主板** | STM32F407ZGT6 / VET6 核心板 | 1 | 电机双闭环控制与编码器采集 |
-| **激光雷达** | 思岚 RPLIDAR A1/C1 或 乐动 LD19 | 1 | 360 度室内环境扫描建图 |
-| **电机底盘** | 12V 1:30 霍尔编码器减速电机 + 两轮差速机械底盘 | 1 | 动力驱动与底盘运动学支撑 |
-| **电机驱动板** | TB6612FNG 或 A4950 驱动模块 | 1 | 驱动双路直流电机 |
-| **动力电源** | 3S 航模动力锂电池 (11.1V~12.6V) + DC-DC 降压模块 | 1 | 全系统稳压与动力供给 |
-
----
-
-## 📂 项目工程目录
-
-```text
-ros2-nav-car/
-├── README.md                      # 项目主文档
-├── docs/                          # 详细硬件接线图与标定手册
-│   ├── hardware_wiring.md         # 硬件引脚分配与供电方案
-│   └── images/                    # 实机运行效果与仪表盘展示图
-├── firmware_stm32/                # 下位机固件源码 (STM32F407)
-│   ├── Inc/                       # 头文件 (pid.h, encoder.h, motor.h, protocol.h)
-│   └── Src/                       # 电机驱动、正交编码器、PID与串口通信实现
-├── ros2_ws/                       # 大脑主控 ROS2 Humble 工作空间
-│   └── src/
-│       ├── car_bringup/           # 底盘串口驱动节点、一键启动脚本、udev 规则
-│       ├── car_description/       # 机器人 URDF 物理模型与 TF 树
-│       ├── car_slam/              # Slam-Toolbox 建图配置文件
-│       └── car_navigation/        # Nav2 代价地图、路径规划器配置
-├── hmi_lvgl/                      # 车机交互工程 (RK3566 / LVGL)
-│   ├── src/                       # LVGL 车载仪表盘与 2D 栅格地图绘制组件
-│   └── CMakeLists.txt             # Linux 平台构建脚本
-└── scripts/                       # 自动化脚本
-    └── setup_env.sh               # Ubuntu 22.04 一键安装依赖脚本
-```
-
----
-
-## 🚀 快速上手复现指南
-
-### 1. 下位机固件烧录 (STM32)
-1. 使用 Keil MDK 或 STM32CubeIDE 打开 `firmware_stm32/` 工程。
-2. 按照 [docs/hardware_wiring.md](docs/hardware_wiring.md) 完成电机驱动与编码器引脚接线。
-3. 编译并使用 ST-Link / J-Link 将程序烧录至 STM32F407 核心板。
-
-### 2. 泰山派大脑环境配置
-在泰山派 RK3576 (Ubuntu 22.04) 终端执行一键部署脚本：
-```bash
-cd scripts
-chmod +x setup_env.sh
-./setup_env.sh
-```
-
-### 3. 编译大脑 ROS2 工作空间
-```bash
-cd ros2_ws
-colcon build --symlink-install
-source install/setup.bash
-```
-
-### 4. 运行建图与自主导航
-* **终端 1：唤醒小车底盘与激光雷达**
-  ```bash
-  ros2 launch car_bringup bringup.launch.py
-  ```
-* **终端 2：启动 SLAM 在线建图**
-  ```bash
-  ros2 launch car_slam online_async_slam.launch.py
-  ```
-* **终端 3：保存地图并启动自主避障导航**
-  ```bash
-  # 保存建好的地图
-  ros2 run nav2_map_server map_saver_cli -f ~/my_map
-  # 启动 Nav2 自主导航
-  ros2 launch car_navigation navigation.launch.py map:=~/my_map.yaml
-  ```
-
----
-
-## 📄 开源许可证
-
-本项目基于 [Apache License 2.0](LICENSE) 协议开源，欢迎 Star、Fork 并提交 Pull Request！
+开启: `ros2 launch car_bringup bringup.launch.py yield:=true`(需同时运行导航, 依赖地图与定位; 收不到时小车不动)。
+复现: `YIELD=true SEED=31 TAG=yield_31 bash sim/run.sh moving 10`
