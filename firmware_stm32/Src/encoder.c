@@ -1,6 +1,6 @@
 #include "stm32f4xx.h"
-#include "encoder.h"
-#include "board.h"
+#include "bsp.h"
+#include "config.h"
 
 /* 左: TIM2 PA0/PA1 (AF1)  右: TIM3 PA6/PA7 (AF2) */
 static uint16_t prev_left, prev_right;
@@ -27,28 +27,11 @@ void Encoder_Init(void) {
     encoder_timer(TIM3);
 }
 
-void Encoder_Update(Encoder_Data_t *data, float dt_seconds) {
-    if (dt_seconds <= 0.0001f) return;
-
+void Encoder_Read(int16_t *left, int16_t *right) {
     /* 16位差值, 自动处理计数器回绕 */
     uint16_t now_left = (uint16_t)TIM2->CNT, now_right = (uint16_t)TIM3->CNT;
-    int16_t left_cnt = (int16_t)(now_left - prev_left) * LEFT_ENCODER_SIGN;
-    int16_t right_cnt = (int16_t)(now_right - prev_right) * RIGHT_ENCODER_SIGN;
+    *left = (int16_t)(now_left - prev_left) * LEFT_ENCODER_SIGN;
+    *right = (int16_t)(now_right - prev_right) * RIGHT_ENCODER_SIGN;
     prev_left = now_left;
     prev_right = now_right;
-
-    data->left_pulse += left_cnt;
-    data->right_pulse += right_cnt;
-
-    // 计算单个周期左右轮行进距离 (米)
-    float left_dist = ((float)left_cnt / TOTAL_PULSES_PER_REV) * WHEEL_CIRCUMFERENCE;
-    float right_dist = ((float)right_cnt / TOTAL_PULSES_PER_REV) * WHEEL_CIRCUMFERENCE;
-
-    // 计算实时线速度 (m/s)
-    data->left_speed_m_s = left_dist / dt_seconds;
-    data->right_speed_m_s = right_dist / dt_seconds;
-
-    // 差速运动学模型解算
-    data->linear_speed = (data->right_speed_m_s + data->left_speed_m_s) / 2.0f;
-    data->angular_speed = (data->right_speed_m_s - data->left_speed_m_s) / WHEEL_TRACK_METERS;
 }

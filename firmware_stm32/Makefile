@@ -2,10 +2,10 @@
 CC = arm-none-eabi-gcc
 CPU = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
 CFLAGS = $(CPU) -DSTM32F407xx -O2 -Wall -ffunction-sections -fdata-sections \
-         -IInc -I../common -Ideps/device/Include -Ideps/cmsis/CMSIS/Core/Include
-SRC = $(wildcard Src/*.c) ../common/protocol.c startup/system_stm32f4xx.c startup/startup_stm32f407xx.s
+         -DHSE_VALUE=8000000U -IInc -IApp -I../common -Ideps/device/Include -Ideps/cmsis/CMSIS/Core/Include
+SRC = $(wildcard Src/*.c App/*.c) ../common/protocol.c startup/system_stm32f4xx.c startup/startup_stm32f407xx.s
 
-firmware.bin: $(SRC) Inc/*.h
+firmware.bin: $(SRC) Inc/*.h App/*.h ../common/protocol.h
 	$(CC) $(CFLAGS) $(SRC) -Tstartup/stm32f407ve.ld -Wl,--gc-sections --specs=nano.specs --specs=nosys.specs -lm -o firmware.elf
 	arm-none-eabi-objcopy -O binary firmware.elf $@
 

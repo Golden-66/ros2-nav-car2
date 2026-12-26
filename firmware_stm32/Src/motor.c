@@ -1,9 +1,7 @@
 /* TB6612: PWMA=PA8 PWMB=PA9 AIN1=PC4 AIN2=PC5 BIN1=PB0 BIN2=PB1 STBY=PC0 */
 #include "stm32f4xx.h"
-#include "motor.h"
-#include "board.h"
-
-#define PWM_MAX 1000
+#include "bsp.h"
+#include "config.h"
 
 static void pin_output(GPIO_TypeDef *g, uint32_t pin) {
     g->MODER = (g->MODER & ~(3u << (pin * 2))) | (1u << (pin * 2));
@@ -34,27 +32,25 @@ void Motor_Init(void) {
     GPIOA->MODER = (GPIOA->MODER & ~(0xFu << 16)) | (0xAu << 16);
     GPIOA->AFR[1] = (GPIOA->AFR[1] & ~0xFFu) | 0x11u;
 
-    TIM1->PSC = 0;
-    TIM1->ARR = PWM_MAX - 1;                 /* 16MHz / 1000 = 16kHz */
+    TIM1->PSC = 10 - 1;                     /* 定时器时钟 168MHz */
+    TIM1->ARR = PWM_MAX - 1;                 /* 16.8kHz */
     TIM1->CCMR1 = (6u << 4) | TIM_CCMR1_OC1PE | (6u << 12) | TIM_CCMR1_OC2PE;
     TIM1->CCER = TIM_CCER_CC1E | TIM_CCER_CC2E;
     TIM1->BDTR = TIM_BDTR_MOE;
     TIM1->EGR = TIM_EGR_UG;
     TIM1->CR1 = TIM_CR1_CEN;
 
-    Motor_Stop_All();
+    Motor_Apply(0, 0, 1);
     pin_write(GPIOC, 0, 1);                  /* STBY */
 }
 
-void Motor_Set_Left(int16_t pwm) {
-    drive(pwm * LEFT_MOTOR_SIGN, GPIOC, 4, 5, &TIM1->CCR1);
-}
-
-void Motor_Set_Right(int16_t pwm) {
-    drive(pwm * RIGHT_MOTOR_SIGN, GPIOB, 0, 1, &TIM1->CCR2);
-}
-
-void Motor_Stop_All(void) {
-    Motor_Set_Left(0);
-    Motor_Set_Right(0);
+void Motor_Apply(int16_t left, int16_t right, int brake) {
+    if (brake) {                             /* IN1=IN2=1: TB6612 短路刹车 */
+        pin_write(GPIOC, 4, 1); pin_write(GPIOC, 5, 1);
+        pin_write(GPIOB, 0, 1); pin_write(GPIOB, 1, 1);
+        TIM1->CCR1 = TIM1->CCR2 = 0;
+        return;
+    }
+    drive(left * LEFT_MOTOR_SIGN, GPIOC, 4, 5, &TIM1->CCR1);
+    drive(right * RIGHT_MOTOR_SIGN, GPIOB, 0, 1, &TIM1->CCR2);
 }

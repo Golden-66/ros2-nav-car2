@@ -1,17 +1,14 @@
-"""软件在环: 用虚拟串口扮演 STM32 + 底盘, 同时发布模拟激光。base_driver 原样运行。"""
-import json, math, os, pty, random, select, struct, sys, time, tty
+"""软件在环: 固件控制逻辑(virtual_mcu) + 底盘运动学 + 模拟激光。base_driver 原样运行。"""
+import json, math, os, random, sys, time
 import numpy as np
 import rclpy
 from sensor_msgs.msg import LaserScan
 import world
+from virtual_mcu import DT, VirtualMcu
 
 SCENARIO, OUT = sys.argv[1], sys.argv[2]
 ANGLES = np.linspace(-math.pi, math.pi, 360, endpoint=False)
 LASER_X = 0.08
-
-def frame(values):
-    b = bytes([0x5A, 0xA5, 0x02]) + struct.pack('<5f', *values)
-    return b + bytes([sum(b) & 255, 13, 10])
 
 def raycast(x, y, yaw, obs):
     dx, dy = np.cos(ANGLES + yaw), np.sin(ANGLES + yaw)
@@ -35,56 +32,25 @@ def raycast(x, y, yaw, obs):
 
 def main():
     random.seed(int(os.environ.get('SEED', '1')))
-    m, s = pty.openpty()
-    tty.setraw(s)
-    if os.path.lexists('/tmp/car'):
-        os.remove('/tmp/car')
-    os.symlink(os.ttyname(s), '/tmp/car')
-    os.set_blocking(m, False)
+    mcu = VirtualMcu()
     rclpy.init()
     node = rclpy.create_node('sim_robot')
     pub = node.create_publisher(LaserScan, 'scan', 10)
     x, y, yaw, v, w = -2.0, 0.0, 0.0, 0.0, 0.0       # 真值
-    ox, oy, oyaw = x * 0, 0.0, 0.0                   # 带误差的里程计
-    cv = cw = 0.0
-    last_cmd = 0.0
-    rx = b''
-    start = last = time.time()
+    v = 0.0
+    start = time.time()
     k = 0
     stats = {'collisions': 0, 'collisions_while_moving': 0, 'min_clearance': 9.0}
     touching = False
     while rclpy.ok():
-        time.sleep(0.02)
+        time.sleep(max(0.0, start + (k + 1) * DT - time.time()))
         now = time.time()
-        dt, last = now - last, now
-        if select.select([m], [], [], 0)[0]:
-            rx = (rx + os.read(m, 4096))[-280:]
-            i = rx.rfind(b'\x5a\xa5\x01')
-            while i >= 0 and len(rx) - i < 14:
-                i = rx.rfind(b'\x5a\xa5\x01', 0, i)
-            if i >= 0:
-                f = rx[i:i + 14]
-                if sum(f[:11]) & 255 == f[11]:
-                    cv, cw = struct.unpack('<2f', f[3:11])
-                    last_cmd = now
-                rx = rx[i + 14:]
-        if now - last_cmd > 0.5:                     # 与固件相同的超时停车
-            cv = cw = 0.0
-        a = min(dt / 0.15, 1.0)                      # 电机一阶滞后
-        v += (cv - v) * a
-        w += (cw - w) * a
-        yaw += w * dt
-        x += v * math.cos(yaw) * dt
-        y += v * math.sin(yaw) * dt
-        mv = v * (1.02 + random.gauss(0, 0.02))      # 2% 标定误差 + 噪声
-        mw = w * (0.98 + random.gauss(0, 0.02))
-        oyaw += mw * dt
-        ox += mv * math.cos(oyaw) * dt
-        oy += mv * math.sin(oyaw) * dt
-        try:
-            os.write(m, frame((mv, mw, ox, oy, math.atan2(math.sin(oyaw), math.cos(oyaw)))))
-        except BlockingIOError:
-            pass
+        sl, sr = mcu.step()
+        v = (sl + sr) / 2 / 1.02                     # 真实轮径、轮距与固件假设差 2%
+        w = (sr - sl) / (0.18 / 0.98)
+        yaw += w * DT
+        x += v * math.cos(yaw) * DT
+        y += v * math.sin(yaw) * DT
         obs = world.obstacles(SCENARIO, now - start)
         clear = min([3 - abs(x), 2 - abs(y)] +
                     [math.hypot(x - a_, y - b_) - r for a_, b_, r in world.PILLARS + obs]) - world.ROBOT_RADIUS
@@ -101,7 +67,7 @@ def main():
                     obstacle_y=round(obs[0][1], 2)))
         touching = clear < 0
         k += 1
-        if k % 5 == 0:
+        if k % 10 == 0:
             msg = LaserScan()
             msg.header.stamp = node.get_clock().now().to_msg()
             msg.header.frame_id = 'laser_link'

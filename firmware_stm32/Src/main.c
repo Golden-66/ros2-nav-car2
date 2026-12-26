@@ -1,117 +1,73 @@
-/* 时钟: 复位默认 HSI 16MHz, 不依赖外部晶振 */
-#include <math.h>
+/* 中断: TIM6 控制环(优先级1) > 串口/DMA 唤醒(3)。协议解析和发送都在主循环。 */
 #include "stm32f4xx.h"
-#include "motor.h"
-#include "encoder.h"
-#include "pid.h"
-#include "protocol.h"
-#include "board.h"
+#include "bsp.h"
+#include "app.h"
+#include "config.h"
 
-#define DT 0.010f
-#define PI_F 3.14159265f
+static volatile uint32_t ticks;
 
-static PID_Controller pid_left, pid_right;
-static Encoder_Data_t enc;
-static Proto_Parser_t parser;
-
-static volatile float target_v, target_w;
-static volatile uint32_t cmd_age_ms = CMD_TIMEOUT_MS;
-static volatile float odom[5];             /* vx, wz, x, y, yaw */
-static volatile uint8_t odom_ready;
-
-/* USART1: PB6=TX PB7=RX, 115200 8N1 */
-static void uart_init(void) {
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOBEN;
-    RCC->APB2ENR |= RCC_APB2ENR_USART1EN;
-    GPIOB->MODER = (GPIOB->MODER & ~(0xFu << 12)) | (0xAu << 12);
-    GPIOB->PUPDR = (GPIOB->PUPDR & ~(3u << 14)) | (1u << 14);
-    GPIOB->AFR[0] = (GPIOB->AFR[0] & ~(0xFFu << 24)) | (0x77u << 24);
-    USART1->BRR = (16000000u + 115200u / 2) / 115200u;
-    USART1->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
-    NVIC_SetPriority(USART1_IRQn, 1);
-    NVIC_EnableIRQ(USART1_IRQn);
-}
+void App_Lock(void)   { __disable_irq(); }
+void App_Unlock(void) { __enable_irq(); }
 
 static void control_timer_init(void) {
     RCC->APB1ENR |= RCC_APB1ENR_TIM6EN;
-    TIM6->PSC = 1600 - 1;                  /* 10kHz */
-    TIM6->ARR = 100 - 1;                   /* 10ms */
+    TIM6->PSC = 8400 - 1;                      /* 84MHz -> 10kHz */
+    TIM6->ARR = CONTROL_DT_MS * 10 - 1;
     TIM6->EGR = TIM_EGR_UG;
     TIM6->SR = 0;
     TIM6->DIER = TIM_DIER_UIE;
-    NVIC_SetPriority(TIM6_DAC_IRQn, 2);
+    NVIC_SetPriority(TIM6_DAC_IRQn, 1);
     NVIC_EnableIRQ(TIM6_DAC_IRQn);
     TIM6->CR1 = TIM_CR1_CEN;
 }
 
-void USART1_IRQHandler(void) {
-    if (USART1->SR & (USART_SR_RXNE | USART_SR_ORE)) {
-        uint8_t ch = (uint8_t)USART1->DR;  /* 读 DR 同时清除 ORE */
-        float v[5];
-        if (Proto_Parse(&parser, ch, v) == PROTO_TYPE_CMD &&
-            isfinite(v[0]) && isfinite(v[1])) {
-            target_v = v[0];
-            target_w = v[1];
-            cmd_age_ms = 0;
-        }
-    }
-}
-
 void TIM6_DAC_IRQHandler(void) {
     TIM6->SR = 0;
-    Encoder_Update(&enc, DT);
+    int16_t l, r;
+    Encoder_Read(&l, &r);
+    App_Motor_t m = App_Control(l, r);
+    Motor_Apply(m.left, m.right, m.brake);
+    ticks++;
+}
 
-    float dyaw = enc.angular_speed * DT;
-    float mid = odom[4] + dyaw / 2.0f;
-    odom[0] = enc.linear_speed;
-    odom[1] = enc.angular_speed;
-    odom[2] += enc.linear_speed * DT * cosf(mid);
-    odom[3] += enc.linear_speed * DT * sinf(mid);
-    float yaw = odom[4] + dyaw;
-    if (yaw > PI_F) yaw -= 2.0f * PI_F;
-    if (yaw < -PI_F) yaw += 2.0f * PI_F;
-    odom[4] = yaw;
-
-    if (cmd_age_ms < CMD_TIMEOUT_MS) cmd_age_ms += 10;
-    float v = target_v, w = target_w;
-    if (cmd_age_ms >= CMD_TIMEOUT_MS) v = w = 0.0f;
-
-    if (v == 0.0f && w == 0.0f) {
-        PID_Reset(&pid_left);
-        PID_Reset(&pid_right);
-        Motor_Stop_All();
-    } else {
-        float vl = v - w * WHEEL_TRACK_METERS / 2.0f;
-        float vr = v + w * WHEEL_TRACK_METERS / 2.0f;
-        Motor_Set_Left((int16_t)PID_Incremental_Calc(&pid_left, vl, enc.left_speed_m_s));
-        Motor_Set_Right((int16_t)PID_Incremental_Calc(&pid_right, vr, enc.right_speed_m_s));
-    }
-
-    static uint8_t div;
-    if (++div >= 2) { div = 0; odom_ready = 1; }   /* 50Hz */
+/* LSI 约 32kHz(偏差大), /32 后重装 100 约 100ms; 调试暂停时冻结 */
+static void watchdog_start(void) {
+    DBGMCU->APB1FZ |= DBGMCU_APB1_FZ_DBG_IWDG_STOP;
+    IWDG->KR = 0xCCCC;
+    IWDG->KR = 0x5555;
+    IWDG->PR = 3;
+    IWDG->RLR = 100;
+    while (IWDG->SR) {}
+    IWDG->KR = 0xAAAA;
 }
 
 int main(void) {
+    uint16_t boot = 0;
+    if (RCC->CSR & RCC_CSR_IWDGRSTF) boot |= PROTO_ST_IWDG_RESET;
+    RCC->CSR |= RCC_CSR_RMVF;
+    if (Clock_Init()) boot |= PROTO_ST_HSE_FAILED;
+
     Motor_Init();
     Encoder_Init();
-    PID_Init(&pid_left, PID_KP, PID_KI, PID_KD, 300.0f, 1000.0f);
-    PID_Init(&pid_right, PID_KP, PID_KI, PID_KD, 300.0f, 1000.0f);
-    uart_init();
+    App_Init(boot);
+    Uart_Init();
     control_timer_init();
+    watchdog_start();
 
-    while (1) {
-        if (!odom_ready) continue;
-        float v[5];
-        __disable_irq();
-        for (int i = 0; i < 5; i++) v[i] = odom[i];
-        odom_ready = 0;
-        __enable_irq();
+    uint32_t fed = 0, sent = 0;
+    uint8_t rx[64], tx[2 * PROTO_MAX_FRAME];
+    for (;;) {
+        size_t n;
+        while ((n = Uart_Read(rx, sizeof rx)) > 0) App_Rx(rx, n);
 
-        uint8_t frame[PROTO_MAX_FRAME];
-        size_t n = Proto_Pack(frame, PROTO_TYPE_ODOM, v);
-        for (size_t i = 0; i < n; i++) {
-            while (!(USART1->SR & USART_SR_TXE)) {}
-            USART1->DR = frame[i];
+        uint32_t now = ticks;
+        if (now - sent >= 2) {                 /* 50Hz */
+            sent = now;
+            size_t len = App_Telemetry(tx);
+            (void)Uart_Send(tx, len);          /* 忙则丢弃本帧, 上位机按序号可见 */
         }
+        /* 控制中断和主循环都在运行时才喂狗 */
+        if (now != fed) { fed = now; IWDG->KR = 0xAAAA; }
+        __WFI();
     }
 }

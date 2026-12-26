@@ -16,7 +16,7 @@ def spin(sec):
     while time.time() < end:
         rclpy.spin_once(node, timeout_sec=0.1)
 
-spin(10)
+spin(7)
 p = PoseWithCovarianceStamped()
 p.header.frame_id = 'map'
 p.pose.pose.position.x = -2.0
