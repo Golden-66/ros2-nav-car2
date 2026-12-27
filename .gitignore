@@ -7,6 +7,7 @@ firmware_stm32/*.o
 
 # Host unit tests
 tests/test_protocol
+tests/test_can_servo
 tests/test_app
 
 # ROS 2 colcon artifacts
