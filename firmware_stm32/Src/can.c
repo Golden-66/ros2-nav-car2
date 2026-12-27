@@ -8,7 +8,7 @@
 #include "config.h"
 #include "can_servo.h"
 
-#define CAN_RX_RING_SIZE 16u
+#define CAN_RX_RING_SIZE 64u   /* 两路 1kHz 反馈, 每 10ms 约 20 帧 */
 #define CAN_BUSOFF_COOLDOWN_MS 200u
 
 static Can_Frame_t rx_ring[CAN_RX_RING_SIZE];

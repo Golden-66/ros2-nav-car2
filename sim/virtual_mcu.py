@@ -59,22 +59,22 @@ class _VirtualCanServo:
         self.stalled = False
         self.offline = False
 
-    def step(self, iq_cmd_raw):
+    def step(self, iq_cmd_raw, dt=0.001):
         # 还原车体方向上的目标相电流 (A)
         iq_cmd_a = (iq_cmd_raw * 0.001) * self.sign
         # 20kHz 电流内环在 10ms 步长下近乎瞬时跟踪 (一阶 tau=0.002s 近似)
-        self.iq_a += (iq_cmd_a - self.iq_a) * 0.85
+        self.iq_a += (iq_cmd_a - self.iq_a) * 0.39
         if self.stalled:
             self.speed = 0.0
         else:
             # 简化力矩-阻尼动力学: 1A 约产生 0.9 m/s^2 加速度, 粘滞阻尼 2.2/s
             acc = 0.9 * self.iq_a - 2.2 * self.speed
-            self.speed += acc * DT
+            self.speed += acc * dt
             if abs(self.iq_a) < 0.05 and abs(self.speed) < 0.005:
                 self.speed = 0.0
 
         # 车轮线速度 -> 电机轴 13-bit 转子角 (0..8191) 与 rpm
-        dticks_motor = (self.speed * DT / M_PER_TICK) * self.sign
+        dticks_motor = (self.speed * dt / M_PER_TICK) * self.sign
         self.ticks_f += dticks_motor
         angle = int(round(self.ticks_f)) % 8192
         rotor_rps = (self.speed / (math.pi * WHEEL_DIAMETER_M)) * GEAR_RATIO * self.sign
@@ -122,13 +122,14 @@ class VirtualMcu:
         self.right_servo.temp_c = int(temp_c)
 
     def _push_can_fb(self, raw_l, raw_r):
-        fb_l = self.left_servo.step(raw_l)
-        fb_r = self.right_servo.step(raw_r)
-        if not self.bus_off:
-            if not self.left_servo.offline:
-                self.fw.App_CanRx(0x201, fb_l, 8)
-            if not self.right_servo.offline:
-                self.fw.App_CanRx(0x202, fb_r, 8)
+        for _ in range(10):               # C610 按 1kHz 回传, 一个控制周期 10 帧
+            fb_l = self.left_servo.step(raw_l)
+            fb_r = self.right_servo.step(raw_r)
+            if not self.bus_off:
+                if not self.left_servo.offline:
+                    self.fw.App_CanRx(0x201, fb_l, 8)
+                if not self.right_servo.offline:
+                    self.fw.App_CanRx(0x202, fb_r, 8)
         self.sl = self.left_servo.speed
         self.sr = self.right_servo.speed
 
