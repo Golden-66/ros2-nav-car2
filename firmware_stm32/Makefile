@@ -1,18 +1,21 @@
 # 首次使用先运行: make deps
-# 裸机基线构建 (默认): make            -> firmware.bin
-# 全静态 FreeRTOS 构建: make RTOS=1     -> firmware_rtos.bin
+# 裸机基线构建 (默认):        make                    -> firmware.bin
+# 全静态 FreeRTOS 构建:       make RTOS=1             -> firmware_rtos.bin
+# 裸板 bxCAN 回环自测构建:    make CAN_LOOPBACK=1     -> firmware.bin (无需收发器/电机)
 CC      = arm-none-eabi-gcc
 OBJCOPY = arm-none-eabi-objcopy
 SIZE    = arm-none-eabi-size
 
-RTOS   ?= 0
+RTOS         ?= 0
+CAN_LOOPBACK ?= 0
+
 CPU     = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
-CFLAGS  = $(CPU) -DSTM32F407xx -DHSE_VALUE=8000000U -O2 -g3 -Wall -Wextra -Wdouble-promotion \
-          -ffunction-sections -fdata-sections \
+CFLAGS  = $(CPU) -DSTM32F407xx -DHSE_VALUE=8000000U -DCAN_LOOPBACK_TEST=$(CAN_LOOPBACK) \
+          -O2 -g3 -Wall -Wextra -Wdouble-promotion -ffunction-sections -fdata-sections \
           -IInc -IApp -I../common -Ideps/device/Include -Ideps/cmsis/CMSIS/Core/Include
 
-COMMON_SRC = Src/clock.c Src/dwt.c Src/encoder.c Src/fault.c Src/motor.c Src/uart.c \
-             App/app.c App/pid.c ../common/protocol.c \
+COMMON_SRC = Src/clock.c Src/dwt.c Src/can.c Src/fault.c Src/uart.c \
+             App/app.c App/pid.c ../common/protocol.c ../common/can_servo.c \
              startup/system_stm32f4xx.c startup/startup_stm32f407xx.s
 
 ifeq ($(RTOS),1)
@@ -32,7 +35,7 @@ LDFLAGS = -Tstartup/stm32f407ve.ld -Wl,--gc-sections -Wl,-Map=$(TARGET).map \
 
 all: $(TARGET).bin
 
-$(TARGET).bin: $(SRC) Inc/*.h App/*.h ../common/protocol.h startup/stm32f407ve.ld
+$(TARGET).bin: $(SRC) Inc/*.h App/*.h ../common/protocol.h ../common/can_servo.h startup/stm32f407ve.ld
 	$(CC) $(CFLAGS) $(SRC) $(LDFLAGS) -o $(TARGET).elf
 	$(OBJCOPY) -O binary $(TARGET).elf $@
 	$(SIZE) $(TARGET).elf

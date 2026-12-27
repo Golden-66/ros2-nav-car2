@@ -1,8 +1,8 @@
-/* 全静态 FreeRTOS 入口 (make RTOS=1):
- * - 内存: 关闭动态分配, 全部任务栈静态分配, 周期采样各任务栈最低剩余量 (HighWaterMark)
- * - 调度: TIM6 中断(优先级5)读编码器并通知高优先级 ControlTask; USART1/DMA(优先级6)通知 CommTask
- * - 看门狗: MonitorTask 汇总所有关键任务心跳位图后才喂 IWDG, 支持逐任务人为卡死注入验证复位
- * - 时序: DWT->CYCCNT 记录 10ms 周期最大偏差与最大执行时间, 与裸机基线同负载对比 */
+/* 全静态 FreeRTOS 入口 (make RTOS=1, 方案 A: bxCAN1 1Mbps + 成品 CAN 伺服):
+ * - 内存: 关闭动态分配, 全任务栈静态分配, 周期采样各任务栈最低剩余量 (HighWaterMark)
+ * - 调度: TIM6 中断(优先级5)通知高优先级 ControlTask; CAN1 RX(优先级6)入队; USART1/DMA(优先级6)通知 CommTask
+ * - 看门狗: MonitorTask 汇总全部关键任务健康位图才喂 IWDG, 支持逐任务人为卡死注入验证复位
+ * - 时序: DWT->CYCCNT 统计 10ms 周期最大偏差与最大执行时间, 与裸机基线同负载对比 */
 #include "stm32f4xx.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -14,7 +14,6 @@
 #define HB_COMM (1u << 1)
 #define HB_ALL  (HB_CTRL | HB_COMM)
 
-/* 任务栈尺寸 (words, 1 word = 4 bytes) */
 #define CTRL_STACK_WORDS 384u
 #define COMM_STACK_WORDS 384u
 #define MON_STACK_WORDS  256u
@@ -26,12 +25,8 @@ static StackType_t  mon_stack[MON_STACK_WORDS];
 static StackType_t  idle_stack[configMINIMAL_STACK_SIZE];
 
 static TaskHandle_t ctrl_handle, comm_handle, mon_handle;
-
-/* TIM6 ISR -> ControlTask 交接的编码器计数与起始周期戳 */
-static volatile int16_t  isr_enc_l, isr_enc_r;
 static volatile uint32_t isr_t0_cyc;
 
-/* DWT 时序统计与心跳监督 */
 static volatile uint32_t dwt_samples;
 static volatile uint32_t dwt_max_err_us;
 static volatile uint32_t dwt_max_wcet_us;
@@ -83,8 +78,7 @@ static void control_timer_init(void) {
     TIM6->EGR = TIM_EGR_UG;
     TIM6->SR = 0u;
     TIM6->DIER = TIM_DIER_UIE;
-    /* 必须 >= configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY (5) */
-    NVIC_SetPriority(TIM6_DAC_IRQn, 5u);
+    NVIC_SetPriority(TIM6_DAC_IRQn, 5u);     /* >= MAX_SYSCALL(5) */
     NVIC_EnableIRQ(TIM6_DAC_IRQn);
     TIM6->CR1 = TIM_CR1_CEN;
 }
@@ -93,12 +87,6 @@ void TIM6_DAC_IRQHandler(void) {
     uint32_t t0 = Dwt_Cycles();
     TIM6->SR = 0u;
     (void)TIM6->SR;
-
-    /* 编码器读数留在中断里, 消除任务调度抖动对采样间隔的影响 */
-    int16_t l, r;
-    Encoder_Read(&l, &r);
-    isr_enc_l = l;
-    isr_enc_r = r;
     isr_t0_cyc = t0;
 
     if (ctrl_handle) {
@@ -108,8 +96,6 @@ void TIM6_DAC_IRQHandler(void) {
     }
 }
 
-/* STM32F407 LSI 17~47kHz; PR=3(/32), RLR=400 -> 32kHz 约 400ms, 47kHz 约 272ms
- * 调试安全: 打断点前必须断开电机电源, 不可依赖 DBGMCU 冻结 TIM1 */
 static void watchdog_start(void) {
     DBGMCU->APB1FZ |= DBGMCU_APB1_FZ_DBG_IWDG_STOP;
     IWDG->KR = 0xCCCCu;
@@ -131,10 +117,7 @@ static void control_task(void *arg) {
 
         uint32_t t_start = Dwt_Cycles();
         uint32_t t_isr = isr_t0_cyc;
-        int16_t l = isr_enc_l;
-        int16_t r = isr_enc_r;
 
-        /* 统计任务实际启动时刻的 10ms 周期最大偏差 (含 ISR + RTOS 唤醒抖动) */
         if (dwt_have_prev) {
             uint32_t period_us = Dwt_CyclesToUs(t_start - dwt_prev_cyc);
             uint32_t target_us = CONTROL_DT_MS * 1000u;
@@ -144,10 +127,15 @@ static void control_task(void *arg) {
         dwt_prev_cyc = t_start;
         dwt_have_prev = 1u;
 
-        App_Motor_t m = App_Control(l, r);
-        Motor_Apply(m.left, m.right, m.brake, m.disable);
+        /* 取空 bxCAN1 接收环形缓冲的伺服反馈并解包更新真实电流/位置/温度 */
+        Can_Frame_t cf;
+        while (Can_Read(&cf)) {
+            App_CanRx(cf.std_id, cf.data, cf.dlc);
+        }
 
-        /* WCET 从 TIM6 边沿算到电机 PWM 写完, 涵盖唤醒+控制全链路 */
+        App_CanCmd_t c = App_Control(Can_IsBusOff());
+        (void)Can_Send(c.std_id, c.data, c.dlc);
+
         uint32_t wcet_us = Dwt_CyclesToUs(Dwt_Cycles() - t_isr);
         if (wcet_us > dwt_max_wcet_us) dwt_max_wcet_us = wcet_us;
         dwt_samples++;
@@ -165,7 +153,6 @@ static void comm_task(void *arg) {
     TickType_t last_metrics = last_odom;
 
     for (;;) {
-        /* 有串口中断立即唤醒; 无输入时最长 20ms 唤醒一次发 50Hz 遥测 */
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
 
         if (hang_target == 2u) {
@@ -194,7 +181,9 @@ static void comm_task(void *arg) {
             mt.stack_min_mon  = stack_min_mon;
             taskEXIT_CRITICAL();
             mt.uart_errors = Uart_ErrorCount();
-            mt.flags = PROTO_METRIC_RTOS;
+            mt.can_errors = Can_ErrorCount();
+            mt.can_bus_off_cnt = Can_BusOffCount();
+            mt.flags = PROTO_METRIC_RTOS | (Can_IsBusOff() ? PROTO_METRIC_CAN_BUSOFF : 0u);
             App_SetRuntimeMetrics(&mt);
 
             size_t len = App_Telemetry(tx);
@@ -223,6 +212,9 @@ static void monitor_task(void *arg) {
             for (;;) {}                      /* 人为卡死 MonitorTask 验证 IWDG 复位 */
         }
 
+        /* 周期检查 bxCAN Bus-Off 受控恢复 */
+        Can_PollRecovery(50u);
+
         uint16_t s_ctrl = (uint16_t)uxTaskGetStackHighWaterMark(ctrl_handle);
         uint16_t s_comm = (uint16_t)uxTaskGetStackHighWaterMark(comm_handle);
         uint16_t s_mon  = (uint16_t)uxTaskGetStackHighWaterMark(mon_handle);
@@ -240,19 +232,19 @@ static void monitor_task(void *arg) {
 
         if ((mask & HB_ALL) == HB_ALL) {
             miss_cnt = 0u;
-            IWDG->KR = 0xAAAAu;              /* 全部关键任务均按时报到才喂狗 */
+            IWDG->KR = 0xAAAAu;
         } else {
             miss_cnt++;
             if (miss_cnt >= 3u) {
-                /* 150ms 内有关键任务未签到: 先主动拉低 STBY 断电, 停喂等待 IWDG 复位 */
-                Motor_Apply(0, 0, 0, 1);
+                /* 150ms 内有关键任务未签到: 下发 0x200 零电流急停帧并等待 IWDG 复位 */
+                Can_EmergencyStop();
             }
         }
     }
 }
 
 int main(void) {
-    NVIC_SetPriorityGrouping(3u);            /* Group 4: FreeRTOS Cortex-M4 强制要求 */
+    NVIC_SetPriorityGrouping(3u);
 
     uint16_t boot = PROTO_ST_RTOS;
     if (RCC->CSR & RCC_CSR_IWDGRSTF) boot |= PROTO_ST_IWDG_RESET;
@@ -260,8 +252,6 @@ int main(void) {
     if (Clock_Init()) boot |= PROTO_ST_HSE_FAILED;
 
     Dwt_Init();
-    Motor_Init();
-    Encoder_Init();
     App_Init(boot);
 
     ctrl_handle = xTaskCreateStatic(control_task, "ctrl", CTRL_STACK_WORDS, NULL, 4,
@@ -271,8 +261,9 @@ int main(void) {
     mon_handle  = xTaskCreateStatic(monitor_task, "mon", MON_STACK_WORDS, NULL, 2,
                                     mon_stack, &mon_tcb);
 
+    (void)Can_Init(6u);                      /* 优先级 6 >= MAX_SYSCALL(5) */
     Uart_SetRxNotify(uart_rx_notify_from_isr);
-    Uart_Init(6u);                           /* 优先级 6 >= MAX_SYSCALL(5) */
+    Uart_Init(6u);
     control_timer_init();                    /* 优先级 5 >= MAX_SYSCALL(5) */
     watchdog_start();
 

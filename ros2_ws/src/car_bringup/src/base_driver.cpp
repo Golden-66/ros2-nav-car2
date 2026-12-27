@@ -131,7 +131,8 @@ private:
       mcu_rx_lost_ = o.rx_lost;
       const float v[5] = {o.vx, o.wz, o.x, o.y, o.yaw};
       publish(v);
-      if (o.status & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET | PROTO_ST_STALL)) {
+      if (o.status & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET | PROTO_ST_STALL |
+                      PROTO_ST_CAN_FAULT | PROTO_ST_OVERTEMP)) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "下位机状态异常 0x%02x", o.status);
       }
       if (lost_ || o.rx_lost) {
@@ -196,15 +197,22 @@ private:
     if (fd_ < 0) {
       st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
       st.message = "Serial port disconnected";
+    } else if (mcu_status_ & PROTO_ST_CAN_FAULT) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      st.message = "CAN servo offline or Bus-Off latched";
     } else if (mcu_status_ & PROTO_ST_STALL) {
       st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
-      st.message = "Motor stall latched (STBY off)";
+      st.message = "Motor current stall/overcurrent latched";
+    } else if (mcu_status_ & PROTO_ST_OVERTEMP) {
+      st.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+      st.message = "Motor over-temperature latched";
     } else if (mcu_status_ & (PROTO_ST_HSE_FAILED | PROTO_ST_IWDG_RESET | PROTO_ST_UART_ERR)) {
       st.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
       st.message = "MCU warning flags active";
-    } else if (parser_.crc_errors > 0 || lost_ > 0 || mcu_rx_lost_ > 0) {
+    } else if (parser_.crc_errors > 0 || lost_ > 0 || mcu_rx_lost_ > 0 ||
+               (have_metrics_ && (metrics_.can_errors > 0 || metrics_.can_bus_off_cnt > 0))) {
       st.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
-      st.message = "Serial packet loss or CRC errors observed";
+      st.message = "Serial or CAN bus errors observed";
     } else {
       st.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
       st.message = "OK";
@@ -219,6 +227,8 @@ private:
     st.values.push_back(kv("crc_errors", std::to_string(parser_.crc_errors)));
     st.values.push_back(kv("mcu_status", hex_buf));
     st.values.push_back(kv("stall_latched", (mcu_status_ & PROTO_ST_STALL) ? "true" : "false"));
+    st.values.push_back(kv("can_fault_latched", (mcu_status_ & PROTO_ST_CAN_FAULT) ? "true" : "false"));
+    st.values.push_back(kv("overtemp_latched", (mcu_status_ & PROTO_ST_OVERTEMP) ? "true" : "false"));
     st.values.push_back(kv("iwdg_reset", (mcu_status_ & PROTO_ST_IWDG_RESET) ? "true" : "false"));
     st.values.push_back(kv("hse_failed", (mcu_status_ & PROTO_ST_HSE_FAILED) ? "true" : "false"));
     st.values.push_back(kv("rtos_mode", (mcu_status_ & PROTO_ST_RTOS) ? "true" : "false"));
@@ -228,6 +238,9 @@ private:
       st.values.push_back(kv("dwt_period_max_err_us", std::to_string(metrics_.period_max_err_us)));
       st.values.push_back(kv("dwt_wcet_us", std::to_string(metrics_.wcet_us)));
       st.values.push_back(kv("uart_hw_errors", std::to_string(metrics_.uart_errors)));
+      st.values.push_back(kv("can_errors", std::to_string(metrics_.can_errors)));
+      st.values.push_back(kv("can_bus_off_cnt", std::to_string(metrics_.can_bus_off_cnt)));
+      st.values.push_back(kv("motor_temp_max_c", std::to_string(metrics_.motor_temp_max_c)));
       st.values.push_back(kv("stack_min_ctrl_words", std::to_string(metrics_.stack_min_ctrl)));
       st.values.push_back(kv("stack_min_comm_words", std::to_string(metrics_.stack_min_comm)));
       st.values.push_back(kv("stack_min_mon_words", std::to_string(metrics_.stack_min_mon)));

@@ -13,7 +13,7 @@ volatile Fault_Snapshot_t g_fault_snapshot;
 
 void Fault_SafeStop(void) {
     __disable_irq();
-    Motor_Apply(0, 0, 0, 1); /* 立即拉低 TB6612 STBY(PC0) 切断动力 */
+    Can_EmergencyStop();     /* 立即向伺服下发 0x200 零电流急停帧 */
     for (;;) {}              /* 等待 IWDG 复位或调试器接管 */
 }
 

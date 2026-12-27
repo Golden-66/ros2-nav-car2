@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""台架验收与对比工具 (裸机 DWT 基线 vs FreeRTOS 实测 / 逐任务卡死看门狗测试 / 清除堵转锁存)。
+"""台架验收与对比工具 (裸机 DWT 基线 vs FreeRTOS 实测 / CAN 诊断 / 逐任务卡死看门狗 / 清故障)。
 用法示例:
-  1) 采集裸机或 FreeRTOS DWT 时序 + 栈水位 (带 20Hz 串口指令负载, 持续 60s):
+  1) 采集裸机或 FreeRTOS DWT 时序 + bxCAN 状态 + 栈水位 (带 20Hz 串口负载, 持续 60s):
      python3 scripts/bench_metrics.py --port COM5 --mode monitor --seconds 60 --cmd-hz 20
   2) 逐任务人为卡死验证位图 IWDG 复位 (1=Control, 2=Comm, 3=Monitor):
      python3 scripts/bench_metrics.py --port COM5 --mode hang-test --task 1
-  3) 解除堵转锁存 (先发零速再发清故障):
+  3) 解除故障锁存 (堵转/过流/CAN离线/过温, 需先发零速且 CAN 在线):
      python3 scripts/bench_metrics.py --port COM5 --mode clear-fault
 """
 import argparse, binascii, struct, time
@@ -18,6 +18,7 @@ SYS_CLEAR_FAULT, SYS_RESET_METRICS, SYS_INJECT_HANG = 1, 2, 3
 ST_BITS = [
     (0x01, 'CMD_TIMEOUT'), (0x02, 'HSE_FAILED'), (0x04, 'IWDG_RESET'),
     (0x08, 'STALL'), (0x10, 'RTOS'), (0x20, 'UART_ERR'),
+    (0x40, 'CAN_FAULT'), (0x80, 'OVERTEMP'),
 ]
 
 
@@ -70,7 +71,7 @@ def main():
         send(PROTO_CMD, struct.pack('<2f', 0.0, 0.0))
         time.sleep(0.05)
         send(PROTO_SYS, struct.pack('<BBH', SYS_CLEAR_FAULT, 0, SYS_MAGIC))
-        print('已发送零速 + 清除堵转故障指令')
+        print('已发送零速 + 清除故障锁存指令')
         return
 
     if a.mode == 'hang-test':
@@ -95,7 +96,6 @@ def main():
                             return
         raise SystemExit('5 秒内未观察到 IWDG_RESET 标志, 检查固件与串口连接')
 
-    # monitor 模式: 重置 DWT 统计 -> 施加指定串口负载 -> 汇总基线/对比数据
     send(PROTO_SYS, struct.pack('<BBH', SYS_RESET_METRICS, 0, SYS_MAGIC))
     time.sleep(0.1)
     ser.reset_input_buffer()
@@ -109,27 +109,27 @@ def main():
     while time.time() - t0 < a.seconds:
         now = time.time()
         if a.cmd_hz > 0 and now >= next_cmd:
-            send(PROTO_CMD, struct.pack('<2f', 0.0, 0.0))  # 零速负载帧, 不动电机即可压测串口
+            send(PROTO_CMD, struct.pack('<2f', 0.0, 0.0))
             tx_count += 1
             next_cmd += 1.0 / a.cmd_hz
         buf, frames = parse_stream(buf + ser.read(256))
         for kind, _s, pl in frames:
             if kind == PROTO_ODOM and len(pl) == 24:
                 last_odom = struct.unpack('<5fHH', pl)
-            elif kind == PROTO_METRICS and len(pl) == 24:
-                last_metrics = struct.unpack('<3I6H', pl)
+            elif kind == PROTO_METRICS and len(pl) == 28:
+                last_metrics = struct.unpack('<3I6H2BH', pl)
 
     if not last_metrics:
-        raise SystemExit('未收到 PROTO_TYPE_METRICS (0x05) 帧, 请确认固件版本与串口连接')
+        raise SystemExit('未收到 PROTO_TYPE_METRICS (0x05, 28B) 帧, 请确认固件版本与串口连接')
 
-    samples, max_err_us, wcet_us, uerr, s_ctrl, s_comm, s_mon, flags, _ = last_metrics
+    samples, max_err_us, wcet_us, uerr, cerr, s_ctrl, s_comm, s_mon, flags, boff, tmax, _ = last_metrics
     mode_str = 'FreeRTOS (全静态)' if (flags & 1) else '裸机基线'
-    print('================ 时序与资源验收报告 ================')
+    print('================ 时序与 CAN/资源验收报告 ================')
     print(f'运行模式:           {mode_str}')
     print(f'测试时长 / 负载:    {a.seconds:.1f}s (实收 {samples} 拍 ≈ {samples * 0.01:.1f}s), 串口 {a.baud} bps, 下行负载 {a.cmd_hz:.1f} Hz ({tx_count} 帧)')
     print(f'10ms 周期最大偏差:  {max_err_us} us')
     print(f'控制最大执行时间:   {wcet_us} us (WCET)')
-    print(f'串口硬件错误计数:   {uerr}')
+    print(f'串口 / bxCAN 错误:  uart_err={uerr}, can_err={cerr}, bus_off_cnt={boff}, max_temp={tmax} C')
     if flags & 1:
         print(f'任务栈最低剩余:     Control={s_ctrl}w ({s_ctrl*4}B), Comm={s_comm}w ({s_comm*4}B), Monitor={s_mon}w ({s_mon*4}B)')
     if last_odom:
